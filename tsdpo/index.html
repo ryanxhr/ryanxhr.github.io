@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is On-Policy Self-Distillation Done Right?</title>
+<meta name="description" content="Even with an ideal teacher, on-policy self-distillation (SDPO) maximizes the log of the reference policy's success probability: its KL weight is 1, but its temperature is 0. TILDA distills the mixture that a finite temperature asks for.">
+<meta property="og:title" content="Is On-Policy Self-Distillation Done Right?">
+<meta property="og:description" content="SDPO's KL weight is 1, but its temperature is 0. TILDA distills the mixture that a finite temperature asks for.">
+<meta property="og:image" content="https://ryanxhr.github.io/tsdpo/static/og.png">
+<meta property="og:url" content="https://ryanxhr.github.io/tsdpo/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#FBFAF7">
+<meta name="twitter:image" content="https://ryanxhr.github.io/tsdpo/static/og.png">
+<link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon_package/favicon-32x32.png">
+<link rel="preload" href="../assets/font/SourceSans3-Regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="../assets/font/SourceSans3-Semibold.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+        onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true}, {left: '\\(', right: '\\)', display: false}]});"></script>
+<style>
+  /* Same typography, palette and layout as ryanxhr.github.io/hql: warm off-white page, Source Sans 3,
+     left-aligned sections with a thin rule, and one purple accent used for text only. */
+  @font-face { font-family: "Source Sans 3"; font-weight: 300; font-style: normal; font-display: swap;
+               src: url("../assets/font/SourceSans3-Light.woff") format("woff"); }
+  @font-face { font-family: "Source Sans 3"; font-weight: 400; font-style: normal; font-display: swap;
+               src: url("../assets/font/SourceSans3-Regular.woff") format("woff"); }
+  @font-face { font-family: "Source Sans 3"; font-weight: 400; font-style: italic; font-display: swap;
+               src: url("../assets/font/SourceSans3-It.woff") format("woff"); }
+  @font-face { font-family: "Source Sans 3"; font-weight: 600; font-style: normal; font-display: swap;
+               src: url("../assets/font/SourceSans3-Semibold.woff") format("woff"); }
+
+  :root {
+    --bg: #FBFAF7;
+    --ink: #2F2F2F;
+    --black: #141414;
+    --dim: #686868;
+    --muted: #8E8E8E;
+    --rule: #E6E2DC;
+    --hair: #EEEAE5;
+    --dot: #CCC6C0;
+    --accent: #5B2C8A;
+    --accent-soft: #8C6BB8;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: "Source Sans 3", "Source Sans Pro", "Helvetica Neue", Arial, sans-serif;
+    font-weight: 400; font-size: 17.5px; line-height: 1.6; font-kerning: normal;
+    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+  }
+  h1, h2, p, ul, ol { margin: 0; padding: 0; }
+  b, strong { font-weight: 600; color: var(--black); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+  :focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; border-radius: 3px; }
+  .ours { color: var(--accent); font-weight: 600; }
+  code { font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 0.84em; color: var(--dim); }
+
+  .page { max-width: 800px; margin: 0 auto; padding: 0 28px; }
+
+  /* ---------------------------------------------------------------- hero */
+  .hero { padding-top: 72px; }
+  .crumb { font-size: 15px; color: var(--muted); margin-bottom: 30px; }
+  .crumb a { color: var(--muted); }
+  .crumb a:hover { color: var(--accent); }
+  .hero h1 { font-weight: 300; font-size: 42px; line-height: 1.1; letter-spacing: -0.4px; color: var(--black); }
+  .hero .authors { margin-top: 16px; font-size: 17px; color: var(--ink); }
+  .hero .authors a { color: var(--ink); }
+  .hero .authors a:hover { color: var(--accent); }
+  .hero .affil { margin-top: 4px; font-size: 16px; color: var(--dim); }
+  .hero .affil .sep { color: var(--dot); margin: 0 8px; }
+  .hero .affil .review { font-style: italic; color: var(--muted); }
+  .links { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 22px; font-size: 16.5px; }
+  .links a { font-weight: 600; }
+  .tldr { margin-top: 28px; font-size: 18.5px; line-height: 1.55; }
+
+  /* ------------------------------------------------------------ sections */
+  section { margin-top: 76px; }
+  .section-head { padding-bottom: 10px; border-bottom: 1px solid var(--rule); margin-bottom: 22px; }
+  h2 { font-weight: 600; font-size: 22px; line-height: 1.2; letter-spacing: -0.1px; color: var(--black); }
+  h3 { font-weight: 600; font-size: 13px; letter-spacing: 1.2px; text-transform: uppercase;
+       color: var(--muted); margin: 38px 0 10px; }
+  .note { margin: -10px 0 18px; font-size: 15px; font-style: italic; color: var(--muted); }
+  section p + p { margin-top: 14px; }
+  .key { margin-top: 18px; padding-left: 16px; border-left: 2px solid var(--accent-soft); }
+
+  figure { margin: 28px 0; text-align: center; }
+  figure img { max-width: 100%; height: auto; }
+  figure.wide img { width: 100%; }
+  figure.mid img { width: 80%; }
+  figure.small img { width: 56%; }
+  figcaption { margin-top: 8px; font-size: 15px; font-style: italic; color: var(--muted); text-align: left; }
+  .katex-display { margin: 16px 0; overflow-x: auto; overflow-y: hidden; }
+  .katex { font-size: 1.08em; }
+
+  /* dotted lists, as in the homepage's news */
+  .dots { list-style: none; margin-top: 18px; }
+  .dots li { position: relative; padding-left: 20px; margin-top: 10px; }
+  .dots li::before { content: ""; position: absolute; left: 3px; top: 0.72em; width: 6px; height: 6px;
+                     border-radius: 50%; background: var(--dot); }
+  .dots li .sub { display: block; font-size: 15.5px; color: var(--dim); }
+  .dots + p { margin-top: 18px; }
+  ol.take + p { margin-top: 16px; }
+
+  .card { margin: 28px 0 0; padding: 16px 22px 18px; background: #fff; border: 1px solid var(--rule);
+          border-radius: 10px; font-size: 16.5px; }
+  .card .head { font-size: 13px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase;
+                color: var(--muted); margin-bottom: 6px; }
+  .card ol { padding-left: 1.3em; }
+  .card li { margin-top: 4px; }
+
+  .tablewrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: 15.5px; font-variant-numeric: lining-nums tabular-nums; }
+  .tablewrap.narrow table { width: auto; min-width: 62%; }
+  th { font-size: 13px; font-weight: 600; letter-spacing: 1.2px; text-transform: uppercase; color: var(--muted);
+       text-align: center; padding: 0 8px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap;
+       vertical-align: bottom; }
+  thead tr + tr th { padding-top: 4px; font-size: 11.5px; letter-spacing: 0.6px; }
+  thead tr + tr th:first-child { text-align: center; padding-left: 8px; }
+  thead tr:first-child th[colspan] { border-bottom: 1px solid var(--hair); }
+  td { padding: 7px 8px; text-align: center; white-space: nowrap; border-top: 1px solid var(--hair); }
+  tbody tr:first-child td { border-top: none; }
+  tr.group td { padding-top: 16px; font-size: 12.5px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase;
+                color: var(--muted); border-top: none; }
+  tbody tr:first-child.group td { padding-top: 8px; }
+  tr.group + tr td { border-top: none; }
+  th:first-child, td:first-child { text-align: left; padding-left: 0; }
+  tr.mean td { border-top: 1px solid var(--rule); font-weight: 600; color: var(--black); }
+  td .best { color: var(--accent); font-weight: 600; }
+  td .pm { color: var(--muted); font-size: 13px; }
+  td.na { color: var(--dot); }
+  .tablenote { margin-top: 10px; font-size: 15px; font-style: italic; color: var(--muted); }
+
+  ol.take { padding-left: 1.3em; }
+  ol.take li { margin-top: 8px; }
+  ol.take li::marker { color: var(--muted); }
+
+  pre { margin: 0; padding: 16px 20px; background: #fff; border: 1px solid var(--rule); border-radius: 10px;
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.55;
+        color: var(--ink); overflow-x: auto; }
+  sup.fn { font-size: 0.72em; line-height: 0; margin-left: 1px; }
+  sup.fn a { color: var(--accent); }
+  section.fns { margin-top: 64px; padding-top: 14px; border-top: 1px solid var(--rule); }
+  .footnotes { padding-left: 1.2em; font-size: 15px; line-height: 1.55; color: var(--dim); }
+  .footnotes li::marker { color: var(--muted); }
+  .fnback { margin-left: 4px; color: var(--muted); }
+  .refs { margin-top: 18px; font-size: 14px; line-height: 1.55; color: var(--muted); }
+
+  footer { margin: 96px 0 44px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--muted); }
+  footer a { color: var(--muted); }
+  footer a:hover { color: var(--accent); }
+
+  /* table switch, as the homepage's Selected / All and HQL's task tabs */
+  .switch { margin-top: 26px; }
+  .switch .tabs { display: inline-grid; grid-auto-flow: column; gap: 2px; padding: 2px; margin-bottom: 14px;
+                  border: 1px solid var(--rule); border-radius: 8px; background: #fff; }
+  .switch .tabs button { font: inherit; font-size: 14px; line-height: 1; padding: 8px 14px; border: none;
+                         border-radius: 6px; background: none; color: var(--dim); cursor: pointer; white-space: nowrap; }
+  .switch .tabs button:hover { color: var(--ink); }
+  .switch .tabs button[aria-selected="true"] { background: #F3EEF8; color: var(--accent); font-weight: 600; }
+  .switch .panel[hidden] { display: none; }
+  .switch + p { margin-top: 16px; }
+
+
+  @media (max-width: 680px) {
+    body { font-size: 17px; }
+    .page { padding: 0 20px; }
+    .hero { padding-top: 40px; }
+    .hero h1 { font-size: 34px; }
+    section { margin-top: 60px; }
+    figure.mid img, figure.small img { width: 100%; }
+    table { font-size: 14px; }
+    td, th { padding-left: 5px; padding-right: 5px; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <p class="crumb"><a href="https://ryanxhr.github.io/">← Haoran Xu</a></p>
+  <h1>Is On-Policy Self-Distillation Done Right?</h1>
+  <p class="authors">
+    <a href="https://ryanxhr.github.io/">Haoran Xu</a>,
+    Huidi Ma,
+    Harsh Goel,
+    <a href="https://scholar.google.com/citations?user=mXtH1UYAAAAJ&hl=en">Amy Zhang</a>
+  </p>
+  <p class="affil">The University of Texas at Austin<span class="sep">/</span><span class="review">preprint</span></p>
+  <p class="links">
+    <!-- TODO(Haoran): uncomment once public
+    <a href="https://arxiv.org/abs/XXXX.XXXXX">Paper</a>
+    <a href="https://github.com/ryanxhr/tilda">Code</a>
+    <a href="https://x.com/ryanxhr/status/...">Thread</a>
+    -->
+    <a href="#bibtex">BibTeX</a>
+  </p>
+  <p class="tldr">TILDA distills <b>a mixture of the reference policy and its self-teacher</b>.
+    We find that, even with an ideal teacher (a model with strong in-context learning), on-policy self-distillation maximizes the <b>log</b> of the policy's success probability, which equals the solution of behavior-regularized reward maximization with regularization strength \(\beta\to0\).
+    TILDA instead distills the solution with <b>anchoring</b>: every token keeps part of its probability under the reference policy, so the student keeps the reasoning and coverage that self-distillation collapses.</p>
+</header>
+
+<figure class="wide" id="teaser" role="img" aria-label="Animation. Ten responses to one prompt, two of them correct, at three values of beta in max E[reward] minus beta times KL(new model, current model). The current model sits at beta equal to infinity and SDPO, which keeps only the correct responses, at beta to 0. TILDA appears between them at a finite beta, tilting the current model toward the correct responses. The panels then turn into math accuracy on three thinking models: base model 55, 70 and 59; SDPO 65, 67 and 73; TILDA 78, 76 and 77." title="click to pause">
+  <noscript><img src="static/teaser.png" alt="Ten responses to one prompt, two of them correct, at three values of beta in max E[reward] minus beta times KL(new model, current model). At beta equal to infinity, the current model is unchanged. At a finite beta, TILDA tilts it toward the correct responses and down-weights the wrong ones. As beta goes to 0, SDPO keeps only the correct responses."></noscript>
+</figure>
+
+<!-- ================================================================ question -->
+<section>
+  <div class="section-head"><h2>Does self-distillation make RLVR better?</h2></div>
+  <p>Reinforcement learning with verifiable rewards (RLVR) has become the standard recipe for post-training reasoning models, but its learning signal is sparse. A response of 10k tokens receives the same one bit information from the verifier, and a group whose rollouts are all wrong gives no gradient at all.</p>
+  <p>On-policy self-distillation densifies this signal without an external teacher. In RLVR, given a successful rollout \(y^\star\) from the same group, the model re-prompted with \(y^\star\) as a correct solution becomes a self-teacher (<a href="https://arxiv.org/abs/2601.20802">SDPO</a>), and every token of the student's own rollout is distilled toward it:</p>
+  $$q_{y^\star}(a\mid s_t) = \mu\big(a \mid x\oplus y^\star,\ y_{&lt;t}\big),\qquad \mathcal L_{\mathrm{distill}} = \mathbb E_{y\sim\pi}\Big[\textstyle\sum_t \mathrm{KL}\big(\pi(\cdot\mid s_t)\,\big\|\,\mathrm{sg}\,q_{y^\star}(\cdot\mid s_t)\big)\Big],$$
+  <p>where \(s_t=(x,y_{&lt;t})\) is the prefix and \(\mu\) is the <b>reference policy</b>, i.e., the copy of the model that the teacher is built from. It is an exponential moving average of the student with rate \(\eta\), which equals the base model at \(\eta=0\). In other words, every token receives its own target distribution, and neither a reward model nor an external teacher is needed.</p>
+  <p>The dense signal helps on many tasks: on SciKnowEval, for example, SDPO lifts Qwen3-4B from 17% to 60%. However, the gains are fragile on thinking models, whose reasoning traces are long.</p>
+  <figure class="wide">
+    <img src="static/problem.png" alt="Qwen3-8B-Thinking on math with a teacher that moves with the student, over 400 training steps. Left: SDPO's AIME 2024 accuracy falls from about 0.5 to almost zero, while GRPO stays above 0.6. Right: SDPO's responses shrink from about 10k to a few hundred tokens, while GRPO's stay above 6k.">
+  </figure>
+  <p>The figure shows SDPO on Qwen3-8B-Thinking math with a teacher that moves with the student (\(\eta=0.05\)). Within 400 updates, its accuracy on AIME 2024 falls from 0.5 to almost zero and its responses shrink from 10k to a few hundred tokens, while GRPO stays above 0.6. Even with a frozen teacher, SDPO cuts the responses from 9k to 1k tokens within ten updates. Prior work reports the same symptoms: shorter reasoning (<a href="https://arxiv.org/abs/2603.24472">Kim et al.</a>, <a href="https://arxiv.org/abs/2607.10805">Peng et al.</a>), less diversity (<a href="https://arxiv.org/abs/2606.26091">Nicolicioiu et al.</a>), and degradation at long rollout budgets (<a href="https://arxiv.org/abs/2607.05184">Kaur et al.</a>). Existing remedies patch the loss around the teacher or route part of the update back to the reward, which leaves a more basic question open.</p>
+  <p class="key">Which objective does on-policy self-distillation optimize, and <b>is it the right one</b>?</p>
+</section>
+
+<!-- =============================================================== diagnosis -->
+<section>
+  <div class="section-head"><h2>What does SDPO actually optimize?</h2></div>
+  <p>Let's first consider an "ideal" teacher: conditioning the reference policy on eventual success, which is the <i>success posterior</i> \(q_+\), i.e., how \(\mu\) would continue if we only kept the continuations that end up correct. With \(Q^\mu(s,a)\) the probability that \(\mu\) finishes successfully after token \(a\), and \(V^\mu(s)\) the same probability before \(a\) is chosen, Bayes' rule gives:</p>
+  $$q_+(a\mid s) \;=\; \mu(a\mid s)\,\frac{Q^\mu(s,a)}{V^\mu(s)},$$
+  <p>i.e., the reference policy reweighted by its own value.</p>
+  <p>How close is the prompted teacher to this ideal? At the level of the final answer, it is very close: 99.8% of its answers are correct, against 78% for the reference policy. Its answer distribution also almost matches exact samples of \(q_+\).<sup class="fn"><a href="#fn1" id="fnref1">1</a></sup> We therefore assume a binary verifier and the ideal teacher \(q_{y^\star}=q_+\) from here on. The reverse KL to the teacher splits into a KL to \(\mu\) and a value term, so distilling the teacher solves:</p>
+  $$\max_\pi\ \ \mathbb E_{a\sim\pi(\cdot|s)}\Big[\underbrace{\color{#5B2C8A}\log Q^\mu(s,a)}_{\text{reward}}\Big] \;-\; \mathrm{KL}\big(\pi(\cdot|s)\,\|\,\mu(\cdot|s)\big),$$
+  <p>where \(V^\mu\) drops out because it does not depend on \(\pi\). In other words, self-distillation takes a KL-regularized RL step whose reward is the log of \(\mu\)'s own success probability, with a KL weight of 1.</p>
+  <p>The usual explanation of SDPO's failures points at the teacher, which has already seen a solution and therefore hesitates and reasons less. This is part of the story, but it does not explain why the student copies the bias in full, or why tuning the weight of the KL penalty barely helps. Here we claim that the <b>reward</b> explains both, since it is unbounded below:</p>
+  <ul class="dots">
+    <li><b>It shrinks the coverage of \(\pi\).</b> A token with \(Q^\mu(s,a)=0\) scores \(-\infty\) and receives no mass, and a token with a small \(Q^\mu\) keeps only the fraction \(Q^\mu/V^\mu\) of its probability under the reference policy, so the coverage of the policy shrinks.</li>
+    <li></li>
+    <li><b>A larger KL weight does not help.</b> Raising the KL weight only scales the log, which is still \(-\infty\) wherever \(Q^\mu=0\).</li>
+    <li><b>A moving teacher compounds the error.</b> With \(\eta&gt;0\), the teacher is built from the student that each update produces, so the errors of one step become the anchor of the next.</li>
+  </ul>
+</section>
+
+<!-- ================================================================== floor -->
+<section>
+  <div class="section-head"><h2>The reward needs a floor anchor</h2></div>
+  <p>A simple fix is to put a floor anchor under \(Q^\mu\) inside the log, while keeping everything else, including the KL weight of 1:</p>
+  $$\max_\pi\ \ \mathbb E_{a\sim\pi(\cdot|s)}\Big[\log\big(\underbrace{\color{#5B2C8A}\varepsilon}_{\text{floor}} + (1-\varepsilon)\,Q^\mu(s,a)\big)\Big] \;-\; \mathrm{KL}\big(\pi(\cdot|s)\,\|\,\mu(\cdot|s)\big),$$
+  <p>where \(\varepsilon\in[0,1)\) is the floor and SDPO is \(\varepsilon=0\). We consider floors of the form \(\varepsilon=e^{-1/\beta}\) with \(\beta&gt;0\), and the next section shows that this form is not arbitrary. With any \(\varepsilon&gt;0\), no token scores below \(\log\varepsilon=-1/\beta\), and the optimum reweights the reference policy by \(\varepsilon+(1-\varepsilon)\,Q^\mu\) instead of \(Q^\mu\).</p>
+  <figure class="wide">
+    <img src="static/floor.png" alt="Left: the score of a token against Q^mu on a log axis, with the KL weight fixed to 1. With a floor of e to the minus 1, minus 2 or minus 4, the score flattens at log epsilon; SDPO's log Q^mu falls without bound. Right: the fraction of mu's probability each token keeps at a prefix where mu succeeds 20% of the time. A token mu cannot finish keeps 74%, 44% or 9% with the three floors, and 0% under SDPO.">
+  </figure>
+  <p>On the left, the score flattens at \(\log\varepsilon\) instead of falling to \(-\infty\). On the right, a token from which \(\mu\) cannot finish keeps part of its probability under every floor, and less of it as the floor gets lower, while SDPO removes it. In other words, the floor anchor down-weights such a token instead of removing it, which remains the coverage of the policy during training.</p>
+</section>
+
+<!-- ============================================================ which floor -->
+<section>
+  <div class="section-head"><h2>The floor \(e^{-1/\beta}\) recovers behavior-regularized RL</h2></div>
+  <p>With \(\varepsilon=e^{-1/\beta}\), the floored objective has exactly the solution of behavior-regularized <b>reward maximization</b>, where the temperature \(\beta\) controls how far the new policy moves from \(\mu\):</p>
+  $$\max_\pi\ \ \mathbb E_{y\sim\pi(\cdot|x)}\big[R(x,y)\big] \;-\; \beta\,\mathrm{KL}\big(\pi(\cdot|x)\,\|\,\mu(\cdot|x)\big).$$
+  <p>The derivation takes four steps:</p>
+  <ol class="take">
+    <li>The optimum is the exponential tilt \(\pi^\star(y|x)\propto\mu(y|x)\,e^{R(x,y)/\beta}\).</li>
+    <li>Its next-token distribution is \(\pi^\star(a|s)\propto\mu(a|s)\,\mathbb E_\mu[e^{R/\beta}\mid s,a]\), i.e., choose \(a\), let \(\mu\) write the rest, and average \(e^{R/\beta}\).</li>
+    <li>With a binary reward, this expectation is \((1-Q^\mu)+Q^\mu e^{1/\beta}\).</li>
+    <li>Dividing by \(e^{1/\beta}\), which is the same for every token, gives \(\pi^\star(a|s)\propto\mu(a|s)\big(e^{-1/\beta}+(1-e^{-1/\beta})\,Q^\mu(s,a)\big)\), the optimum of the floored objective.</li>
+  </ol>
+  <p>In other words, the floor anchor is the temperature, and the three curves in the figure above are \(\beta=1\), 0.5, and 0.25. A lower temperature lowers the floor, and SDPO, which has no floor, is the limit \(\beta\to0\). This is the picture at the top of this page. At \(\beta=\infty\), the target is the current model, and a finite \(\beta\) tilts it toward correct responses. As \(\beta\to0\), only the correct responses remain, which is the target that SDPO distills.</p>
+  <p>Note that SDPO's KL weight of 1 does not mean \(\beta=1\). Multiplying SDPO's objective by any \(\beta&gt;0\) leaves its optimum unchanged, so the weight carries no temperature at all, and the temperature is set by the scale of the score instead. Behavior-regularized RL scores a token by its soft value \(\beta\log\big(1+(e^{1/\beta}-1)\,Q^\mu\big)\), which lies in \([0,1]\) like the reward itself, whereas SDPO's \(\log Q^\mu\) has no lower bound.</p>
+  <p class="key">Self-distillation is doing reward maximization without behavior-regularization as the anchor.</p>
+  <p>Note also that the right target is built from the same \(Q^\mu\), so the problem with SDPO is not which policy evaluates the tokens, but the missing floor anchor.</p>
+</section>
+
+<!-- ============================================================ grpo vs sd -->
+<section>
+  <div class="section-head"><h2>Why GRPO can drop the anchor, but self-distillation cannot</h2></div>
+  <p>Common sense says that \(\beta\to0\) should be harmless, since it is standard practice in RLVR: many GRPO recipes set the KL coefficient to zero, and <a href="https://arxiv.org/abs/2503.14476">DAPO</a> removes the KL term entirely, without harm. The difference lies in what \(\mu\) is. In GRPO, \(\mu\) is the reference policy, i.e., the base model, which never changes, so the KL only pulls the policy back toward the base. The size of each update is controlled elsewhere, by the learning rate and by clipping the probability ratio to the previous policy, which keeps every step inside a trust region around the current policy. Dropping the KL removes the pull toward the base, but not the control on the step.</p>
+  <p>In self-distillation, \(\mu\) is the teacher's own policy, an exponential moving average that follows the student, and the ideal update distills the student toward the optimum of a problem anchored at \(\mu\):</p>
+  $$\pi_{k+1} \;=\; \arg\max_\pi\ \mathbb E_{\pi}\big[R\big]\;-\;{\color{#5B2C8A}\beta}\,\mathrm{KL}\big(\pi\,\|\,\mu_k\big),\qquad \mu_k=\pi_{\bar\theta_k},\ \ \bar\theta_k=\text{EMA of }\theta_0,\dots,\theta_k,$$
+  <p>which is <a href="https://arxiv.org/abs/2005.09814">mirror descent policy optimization</a> with the anchor at a moving average of past iterates. Here the KL is not a regularizer next to the reward: \(1/\beta\) is the step size. Since the distillation loss pulls the student all the way to the target, there is no clipped ratio to fall back on, and \(\beta\to0\) is an infinite step at every update. The student jumps to the success-conditioned policy of the current teacher, the next teacher is built from that jump, and every error of the prompted teacher compounds.<sup class="fn"><a href="#fn2" id="fnref2">2</a></sup></p>
+  <p class="key">GRPO can drop its KL because clipping still bounds the step. In self-distillation, the KL to \(\mu\) <b>is</b> the step size.</p>
+</section>
+
+<!-- ================================================================== method -->
+<section>
+  <div class="section-head"><h2>TILDA: TILted self-Distillation with Anchoring</h2></div>
+  <p>With the floor \(e^{-1/\beta}\), normalizing the optimum gives an arithmetic mixture at every prefix, \((1-\lambda_\beta(s))\,\mu+\lambda_\beta(s)\,q_+\), with weight \(\lambda_\beta(s)=cV^\mu(s)/(1+cV^\mu(s))\) and \(c=e^{1/\beta}-1\), which reaches SDPO's value of 1 only as \(\beta\to0\). However, neither \(q_+\) nor \(V^\mu(s)\) is available during training, so TILDA uses SDPO's prompted teacher in place of \(q_+\) and one constant \(\lambda\) in place of \(\lambda_\beta(s)\). TILDA then distills:</p>
+  $$\hat\pi_\lambda(a\mid s_t) \;=\; (1-\lambda)\,\mu(a\mid s_t) \;+\; {\color{#5B2C8A}\lambda}\,q_{y^\star}(a\mid s_t),$$
+  <p>where \(\mu\) is evaluated on the plain prompt and \(q_{y^\star}\) on the prompt with the solution, both without gradients. The loss is that of SDPO with this mixture as the target:</p>
+  $$\mathcal L_{\mathrm{TILDA}}(\theta) \;=\; \mathbb E_{x,\;y\sim\pi_\theta(\cdot|x),\;y^\star}\Big[\textstyle\sum_t \mathrm{KL}\big(\pi_\theta(\cdot\mid s_t)\,\big\|\,\mathrm{sg}\,{\color{#5B2C8A}\hat\pi_\lambda}(\cdot\mid s_t)\big)\Big],$$
+  <p>where \(y^\star\) is a successful response from the same group as \(y\), and prompts with no success contribute no loss. In the experiments, the KL is the same Jensen-Shannon divergence that SDPO uses, so TILDA and SDPO differ only in the target. Note that \(\lambda=1\) recovers SDPO exactly, and the only extra cost of TILDA is one forward pass for \(\mu\).</p>
+  <div class="card">
+    <div class="head">TILDA update</div>
+    <ol>
+      <li>For each prompt, sample a group of responses from \(\pi_\theta\) and score them with the verifier.</li>
+      <li>Take a successful response \(y^\star\) from the group; prompts with no success contribute no loss.</li>
+      <li>With the EMA parameters \(\bar\theta\) and no gradient, compute the teacher \(q_{y^\star}\) on \(x\oplus y^\star\) and the reference policy \(\mu\) on \(x\) at every token.</li>
+      <li>Mix them in probability space with weight \(\lambda\), minimize the token-level divergence to the mixture, and move \(\bar\theta\) toward \(\theta\) at rate \(\eta\).</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ================================================================= results -->
+<section>
+  <div class="section-head"><h2>Does TILDA help thinking models?</h2></div>
+  <p class="note"></p>
+  <figure class="wide">
+    <img src="static/math_curves.png" alt="Math avg@12 against optimizer updates for three models. TILDA ends at 77.8, 75.7 and 75.7 and lies above SDPO and GRPO from update 20 on. On Qwen3-8B-Thinking, SDPO starts near 35 and ends below the base model.">
+  </figure>
+  <p>TILDA outperforms SDPO and GRPO on all 12 model and benchmark pairs, especially on math, where it improves SDPO by about 8 points on Qwen3-4B-Thinking and 5 points on Qwen3-8B-Thinking over three seeds. On science, where the answers are short, the gains are smaller, which suggests that the floor matters most when there is more reasoning to lose. The gain also does not depend on per-cell tuning: with one teacher rate per domain and \(\lambda\) selected on a held-out validation split, TILDA still outperforms SDPO in all six settings.</p>
+  <figure class="wide">
+    <img src="static/length.png" alt="Math response length during training for three thinking models. SDPO collapses within the first updates; TILDA drops less, recovers, and stays above SDPO on every model. GRPO stays longest.">
+  </figure>
+  <p>Since both methods use the same teacher, the gain comes from what the floor keeps. TILDA keeps longer responses than SDPO on all three models, nearly twice as long on Qwen3-8B-Thinking math at the end of training. It also matches or exceeds every baseline in pass@12 on all six math cells, so its higher accuracy does not come from a narrower policy.</p>
+</section>
+
+<!-- ===================================================== arithmetic vs geometric -->
+<section id="kl">
+  <div class="section-head"><h2>How about simply adding a KL penalty?</h2></div>
+  <p>The most natural way to stay closer to \(\mu\) is to add \(\mathrm{KL}(\pi_\theta\|\mu)\) to SDPO's loss. With the ideal teacher, however, this only raises the KL weight on the same log:</p>
+  $$\min_\pi\ (1-\lambda)\,\mathrm{KL}(\pi\|\mu)+\lambda\,\mathrm{KL}(\pi\|q_+) \quad\Longleftrightarrow\quad \max_\pi\ \mathbb E_\pi\big[\log Q^\mu\big]-{\color{#5B2C8A}\tfrac{1}{\lambda}}\,\mathrm{KL}(\pi\|\mu),$$
+  <p>whose optimum is \(\pi\propto\mu\,(Q^\mu)^{\lambda}\), the normalized geometric mixture that <a href="https://arxiv.org/abs/2607.28582">β-OPSD</a> distills by mixing logits. A larger weight bends the curve, but the curve still starts at zero.</p>
+  <figure class="wide">
+    <img src="static/kl_vs_tilt.png" alt="Left: the probability each token keeps relative to the current model, against its success chance. SDPO and SDPO with a KL penalty both go to zero for a token with success chance zero; TILDA keeps half of it. Right: math accuracy on Qwen3-4B-Thinking and Qwen3-8B-Thinking: 65 and 67 for SDPO, 70 and 70 with the best KL penalty, 78 and 76 for TILDA.">
+  </figure>
+  <p>On the right, a penalty does help SDPO, but much less than the floor: with the best penalty weight, TILDA is still about 8 points higher on Qwen3-4B-Thinking and more than 5 points higher on Qwen3-8B-Thinking. In other words, staying closer to \(\mu\) is not enough: the score needs a floor anchor.</p>
+</section>
+
+<!-- ================================================================== ending -->
+<section>
+  <div class="section-head"><h2>Summary</h2></div>
+  <p>In this paper, we show that, even with an ideal teacher, on-policy self-distillation maximizes the log of the reference policy's success probability with a KL weight of 1, which is behavior-regularized RL at \(\beta\to0\). Since the reference policy moves with the student, this temperature is the step size of a mirror-descent update, so self-distillation cannot drop it as GRPO drops its KL. A floor of \(e^{-1/\beta}\) under the log recovers the exact optimum, an arithmetic mixture of the reference policy and the success posterior, and TILDA distills this mixture with one weight \(\lambda\).</p>
+  <p>We believe that TILDA represents a concrete step toward deriving self-distillation targets from the reward rather than from the teacher. One limitation is that our analysis treats the prompted teacher \(q_{y^\star}\) as the success posterior \(q_+\). The two agree on the final answer, but not necessarily on the reasoning that leads to it. One direction for future work is to close this gap, e.g., by conditioning the teacher on several successful rollouts instead of one.</p>
+  <!-- TODO(Haoran): link the code once it is released, and add acknowledgments -->
+</section>
+
+<section class="fns">
+  <ol class="footnotes">
+    <li id="fn1">We check this on Qwen3-4B-Thinking-2507 with a frozen teacher, so the reference policy is the base model. For each of 256 DAPO training prompts, we sample 16 responses from the reference policy and keep the correct ones, which are exact samples of \(q_+\). On the 192 prompts with at least one success, we build the prompted teacher from the first success and sample 8 responses from it. Its answers are correct 99.8% of the time, against 78.0% for the reference policy, and the total variation between its answer distribution and that of \(q_+\) is 0.002, against 0.220 for the reference policy. Treating in-context conditioning on a success as conditioning on success is also the Bayesian view of in-context learning (<a href="https://arxiv.org/abs/2111.02080">Xie et al., 2022</a>). <a href="#fnref1" class="fnback">↩</a></li>
+    <li id="fn2">Another way to see the difference: a policy-gradient method such as GRPO only gives each update a direction, and a small step along it changes the policy only a little. Self-distillation instead gives each update a target distribution, which may be far from the current policy, and distillation moves the student all the way to it, so the target itself needs an anchor. This distributional view of on-policy distillation follows <a href="https://nrehiew.github.io/blog/sft_rl_opd/">nrehiew's post on SFT, RL, and on-policy distillation</a>. <a href="#fnref2" class="fnback">↩</a></li>
+  </ol>
+</section>
+
+<section id="bibtex">
+  <div class="section-head"><h2>BibTeX</h2></div>
+  <!-- TODO(Haoran): fill in the authors and the arXiv id once posted -->
+  <pre>@article{xu2026tilda,
+  title   = {Is On-Policy Self-Distillation Done Right?},
+  author  = {Xu, Haoran and Ma, Huidi and Goel, Harsh and Zhang, Amy},
+  journal = {arXiv preprint arXiv:XXXX.XXXXX},
+  year    = {2026}
+}</pre>
+  <p class="refs">
+    SDPO: H&uuml;botter et al., arXiv 2026 · GRPO: Shao et al., arXiv 2024 · DAPO: Yu et al., arXiv 2025 ·
+    OPSD: Zhao et al., arXiv 2026 · On-policy distillation view: nrehiew, 2026 · MDPO: Tomar et al., ICLR 2022 · \(\beta\)-OPSD: Xu et al., arXiv 2026 · SciKnowEval: Feng et al., arXiv 2024 ·
+    Qwen3: Yang et al., arXiv 2025 · Olmo 3: Ai2, 2025
+  </p>
+</section>
+
+<footer><a href="https://ryanxhr.github.io/">Haoran Xu</a></footer>
+</div>
+<script>
+document.querySelectorAll('.switch').forEach((sw) => {
+  const bs = [...sw.querySelectorAll('.tabs button')], ps = [...sw.querySelectorAll(':scope > .panel')];
+  bs.forEach((b, i) => b.addEventListener('click', () => {
+    bs.forEach((x, j) => x.setAttribute('aria-selected', j === i ? 'true' : 'false'));
+    ps.forEach((p, j) => { p.hidden = j !== i; });
+  }));
+});
+
+
+/* Teaser animation. The same ten responses to one prompt (two correct) at three temperatures of
+   max E[reward] - beta KL(new || current): the current model (beta = inf), SDPO (beta -> 0), and TILDA in between
+   (finite beta, a mixture with weight 0.5), which grows out of SDPO and moves left. The three panels then turn into math accuracy (Table 1 of the paper):
+   base model, SDPO and TILDA on three thinking models; Olmo-3-7B-Think uses its values at 70 updates. */
+(() => {
+  const root = document.getElementById('teaser');
+  if (!root) return;
+  const NS = 'http://www.w3.org/2000/svg';
+  const C = {ink: '#2F2F2F', dim: '#686868', muted: '#8E8E8E', light: '#CFC9C2', mid: '#ADA79F', dark: '#8A847D',
+             axis: '#ADA79F', ours: '#8C6BB8', oursText: '#5B2C8A', pale: '#D9CCEA', bg: '#FBFAF7'};
+  const el = (parent, tag, attrs, text) => {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    parent.appendChild(e);
+    return e;
+  };
+  const W = 760, H = 292;
+  const svg = el(root, 'svg', {viewBox: `0 0 ${W} ${H}`, 'aria-hidden': 'true'});
+  svg.style.cssText = 'display:block;width:100%;height:auto;overflow:visible;cursor:pointer';
+
+  // ---------------------------------------------------------------- distributions
+  const MU = [0.07, 0.11, 0.15, 0.17, 0.13, 0.08, 0.10, 0.07, 0.07, 0.05];
+  const OK = MU.map((_, i) => i === 4 || i === 7);
+  const V = MU.reduce((a, m, i) => a + (OK[i] ? m : 0), 0);
+  const COND = MU.map((m, i) => (OK[i] ? m / V : 0));
+  const LAM = 0.5;
+  const mix = (lam) => MU.map((m, i) => (1 - lam) * m + lam * COND[i]);
+
+  const PX = [0, 265, 530], PW = 230, BASE = 172, SCALE = 122 / 0.72;
+  const slot = PW / MU.length, bw = slot * 0.72;
+  const dist = el(svg, 'g', {});
+  const panels = PX.map((x0, k) => {
+    const g = el(dist, 'g', {});
+    const ghosts = k === 0 ? [] : MU.map((m, i) => el(g, 'rect', {x: x0 + i * slot + (slot - bw) / 2, width: bw,
+      y: BASE - m * SCALE, height: m * SCALE, fill: 'none', stroke: C.light, 'stroke-width': 1, 'stroke-dasharray': '3 2.4'}));
+    const bars = MU.map((m, i) => el(g, 'rect', {x: x0 + i * slot + (slot - bw) / 2, width: bw, y: BASE, height: 0}));
+    el(g, 'line', {x1: x0, x2: x0 + PW, y1: BASE + 0.5, y2: BASE + 0.5, stroke: C.axis, 'stroke-width': 1.2});
+    MU.forEach((m, i) => el(g, 'text', {x: x0 + (i + 0.5) * slot, y: BASE + 19, 'text-anchor': 'middle',
+      'font-size': OK[i] ? 15 : 12.5, fill: OK[i] ? (k === 1 ? C.oursText : C.ink) : C.light}, OK[i] ? '✓' : '✗'));
+    return {g, bars, ghosts};
+  });
+  const titles = [
+    [['current model', C.ink, 400]],
+    [['TILDA', C.oursText, 600], [':  tilt toward correct', C.ink, 400]],
+    [['SDPO', C.ink, 600], [':  keep only correct', C.ink, 400]],
+  ].map((pieces, k) => {
+    const t = el(dist, 'text', {x: PX[k], y: 24, 'font-size': 18, fill: C.ink});
+    pieces.forEach(([s, c, w]) => el(t, 'tspan', {fill: c, 'font-weight': w}, s));
+    return t;
+  });
+  // temperature axis
+  const AY = 236, CX = PX.map((x) => x + PW / 2);
+  const axis = el(dist, 'g', {});
+  el(axis, 'line', {x1: CX[0] - 60, x2: CX[2] + 54, y1: AY, y2: AY, stroke: C.mid, 'stroke-width': 1.3});
+  el(axis, 'path', {d: `M${CX[2] + 62} ${AY} l-9 -4.5 v9 z`, fill: C.mid});
+  const ticks = ['β = ∞', 'finite β', 'β → 0'].map((s, k) => {
+    const g = el(axis, 'g', {});
+    el(g, 'line', {x1: CX[k], x2: CX[k], y1: AY - 6, y2: AY + 6, stroke: C.mid, 'stroke-width': 1.3});
+    el(g, 'text', {x: CX[k], y: AY - 13, 'text-anchor': 'middle', 'font-size': 17, 'font-style': 'italic',
+                   fill: k === 1 ? C.oursText : C.ink}, s);
+    return g;
+  });
+  const dot = el(axis, 'circle', {cx: CX[2], cy: AY, r: 6, fill: C.ours, stroke: C.bg, 'stroke-width': 1.5});
+  const obj = el(axis, 'text', {x: W / 2, y: AY + 38, 'text-anchor': 'middle', 'font-size': 16, fill: C.dim});
+  [['max  E[reward]  −  ', ''], ['β', 'italic'], [' · KL(new model ‖ current model)', '']].forEach(([s, st]) =>
+    el(obj, 'tspan', st ? {'font-style': st} : {}, s));
+
+  // ---------------------------------------------------------------- performance (Table 1, math avg@12, 100 updates)
+  const MODELS = ['Qwen3-4B-Thinking', 'Qwen3-8B-Thinking', 'Olmo-3-7B-Think'];
+  const ACC = [[55.2, 64.8, 77.8], [69.8, 67.2, 75.7], [59.1, 73.0, 76.8]];   // Olmo-3: values at 70 updates
+  const METH = [['base model', C.light], ['SDPO', C.dark], ['TILDA', C.ours]];
+  const chart = el(svg, 'g', {opacity: 0});
+  const CB = 236, CS = 180 / 85, GX = [150, 380, 610], BW = 46, GAP = 7;
+  el(chart, 'text', {x: 0, y: 24, 'font-size': 18, fill: C.ink}, 'math accuracy (%)');
+  let lx = W;
+  METH.slice().reverse().forEach(([name, c], k) => {
+    const t = el(chart, 'text', {x: lx, y: 24, 'text-anchor': 'end', 'font-size': 16,
+      fill: k === 0 ? C.oursText : C.ink, 'font-weight': k === 0 ? 600 : 400}, name);
+    const w = (t.getComputedTextLength && t.getComputedTextLength()) || name.length * 7.1;
+    el(chart, 'rect', {x: lx - w - 19, y: 11, width: 13, height: 13, rx: 2, fill: c});
+    lx -= w + 40;
+  });
+  el(chart, 'line', {x1: 20, x2: W - 20, y1: CB + 0.5, y2: CB + 0.5, stroke: C.axis, 'stroke-width': 1.2});
+  const cbars = [];
+  GX.forEach((gx, g) => {
+    el(chart, 'text', {x: gx, y: CB + 26, 'text-anchor': 'middle', 'font-size': 16, fill: C.ink}, MODELS[g]);
+    METH.forEach(([, c], k) => {
+      const x = gx + (k - 1) * (BW + GAP) - BW / 2;
+      const r = el(chart, 'rect', {x, width: BW, y: CB, height: 0, fill: c});
+      const v = el(chart, 'text', {x: x + BW / 2, y: CB, 'text-anchor': 'middle', 'font-size': 16, opacity: 0,
+        fill: k === 2 ? C.oursText : C.dim, 'font-weight': k === 2 ? 600 : 400}, ACC[g][k].toFixed(0));
+      cbars.push({r, v, val: ACC[g][k], g});
+    });
+  });
+
+  // ---------------------------------------------------------------- timeline
+  const LOOP = 12;
+  const clamp = (x) => Math.max(0, Math.min(1, x));
+  const ease = (x) => { x = clamp(x); return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2; };
+  const ramp = (t, a, b) => ease((t - a) / (b - a));
+  function draw(t) {
+    const distOn = ramp(t, 0, 0.6) * (1 - ramp(t, 6.0, 6.8));
+    dist.setAttribute('opacity', distOn.toFixed(3));
+    const lam = 1 - (1 - LAM) * ramp(t, 1.0, 3.8);   // TILDA starts at SDPO (lambda = 1) and moves left
+    const mid = mix(lam);
+    panels.forEach((p, k) => {
+      const vals = k === 0 ? MU : k === 2 ? COND : mid;
+      p.bars.forEach((b, i) => {
+        const h = vals[i] * SCALE;
+        b.setAttribute('y', (BASE - h).toFixed(2));
+        b.setAttribute('height', h.toFixed(2));
+        b.setAttribute('fill', k === 1 ? (OK[i] ? C.ours : C.pale) : (OK[i] ? C.dark : C.light));
+      });
+    });
+    panels[1].g.setAttribute('opacity', ramp(t, 0.6, 1.2).toFixed(3));
+    titles[1].setAttribute('opacity', ramp(t, 3.2, 3.9).toFixed(3));
+    ticks[1].setAttribute('opacity', ramp(t, 3.2, 3.9).toFixed(3));
+    dot.setAttribute('opacity', ramp(t, 0.6, 1.0).toFixed(3));
+    dot.setAttribute('cx', (CX[1] + (CX[2] - CX[1]) * (lam - LAM) / (1 - LAM)).toFixed(2));
+    chart.setAttribute('opacity', (ramp(t, 6.6, 7.0) * (1 - ramp(t, 11.0, 11.7))).toFixed(3));
+    cbars.forEach(({r, v, val, g}) => {
+      const grow = ramp(t, 6.8 + 0.25 * g, 7.9 + 0.25 * g);
+      const h = val * CS * grow;
+      r.setAttribute('y', (CB - h).toFixed(2));
+      r.setAttribute('height', h.toFixed(2));
+      v.setAttribute('y', (CB - h - 7).toFixed(2));
+      v.setAttribute('opacity', clamp((grow - 0.85) / 0.15).toFixed(3));
+    });
+  }
+
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let playing = !reduce, visible = false, raf = null, t0 = null, tNow = 0;
+  function frame(now) {
+    if (t0 === null) t0 = now - tNow * 1000;
+    tNow = ((now - t0) / 1000) % LOOP;
+    draw(tNow);
+    raf = requestAnimationFrame(frame);
+  }
+  function sync() {
+    if (playing && visible && raf === null) { t0 = null; raf = requestAnimationFrame(frame); }
+    if ((!playing || !visible) && raf !== null) { cancelAnimationFrame(raf); raf = null; }
+  }
+  svg.addEventListener('click', () => { playing = !playing; sync(); });
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver((es) => { visible = es[0].isIntersecting; sync(); }, {threshold: 0.15}).observe(root);
+  } else { visible = true; }
+  tNow = reduce ? 5 : 0;
+  draw(tNow);
+  sync();
+  window.__TEASER__ = {draw};
+})();
+</script>
+</body>
+</html>
