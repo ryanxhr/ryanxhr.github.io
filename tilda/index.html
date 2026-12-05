@@ -221,7 +221,7 @@
 
 <!-- =============================================================== diagnosis -->
 <section>
-  <div class="section-head"><h2>What does SDPO actually optimize?</h2></div>
+  <div class="section-head"><h2>What does self-distillation actually optimize?</h2></div>
   <p>Let's first consider an "ideal" teacher: conditioning the reference policy on eventual success, which is the <i>success posterior</i> \(q_+\), i.e., how \(\mu\) would continue if we only kept the continuations that end up correct. With \(Q^\mu(s,a)\) the probability that \(\mu\) finishes successfully after token \(a\), and \(V^\mu(s)\) the same probability before \(a\) is chosen, Bayes' rule gives:</p>
   $$q_+(a\mid s) \;=\; \mu(a\mid s)\,\frac{Q^\mu(s,a)}{V^\mu(s)},$$
   <p>i.e., the reference policy reweighted by its own value.</p>
